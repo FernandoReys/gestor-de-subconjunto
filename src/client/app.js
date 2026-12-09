@@ -12,7 +12,7 @@ const defaultProducts=[];
 const pages=[['overview','Visão geral','grid'],['schedule','Montar escala','calendar'],['employees','Funcionários','users'],['fp','FPs','file'],['history','Histórico','clock'],['settings','Configurações','shield']];
 const initialSectors=['Sala de máquinas','Linha de Bolsas','Subconjunto','Embalagem final','Outros'];
 const sectors=()=>Array.isArray(config.sectors)?config.sectors:initialSectors;
-let config=S.defaults(), employees=[], result=null, viewIndex=0, theme='light', query='',fpFocus='',storageMode='loading',lastSaved='',saveTimer=null,saveQueue=Promise.resolve(),pendingOperation=null,presentationMode=false;
+let config=S.defaults(), employees=[], result=null, viewIndex=0, theme='light', query='',fpFocus='',storageMode='loading',lastSaved='',saveTimer=null,saveQueue=Promise.resolve(),pendingOperation=null,presentationMode=false,stateRevision=null,stateConflict=false;
 let authenticated=false;
 const STORAGE='gestor-subconjunto-v4';
 try{localStorage.removeItem('gestor-subconjunto-v2');theme=localStorage.getItem('gestor-theme')==='dark'?'dark':'light';}catch{}
@@ -20,12 +20,15 @@ const payload=()=>({config,employees,generated:!!result,...(pendingOperation?{op
 function storageStatus(message){const el=$('#storageStatus');if(el)el.textContent=message;}
 function localStatus(){return presentationMode?'Modo apresentação · dados salvos apenas neste navegador.':'Rascunho local · banco SQL aguardando configuração.';}
 async function persist(){
+ if(stateConflict)throw new Error('Recarregue a página para continuar editando.');
  const latest=JSON.stringify(payload());if(latest===lastSaved)return;
  storageStatus('Salvando no banco SQL…');
- const response=await fetch('/api/state.js',{method:'PUT',headers:{'Content-Type':'application/json'},body:latest});
+ const response=await fetch('/api/state.js',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload(),baseRevision:stateRevision})});
  if(response.status===401){showLogin('Sua sessão expirou. Entre novamente.');throw new Error('Sessão expirada.');}
+ if(response.status===409){stateConflict=true;storageStatus('Alterações não salvas: os dados mudaram em outro dispositivo. Recarregue a página.');throw new Error((await response.json().catch(()=>({}))).error||'Os dados mudaram em outro dispositivo. Recarregue a página.');}
  if(!response.ok)throw new Error((await response.json().catch(()=>({}))).error||'Falha ao salvar.');
- pendingOperation=null;lastSaved=JSON.stringify(payload());storageStatus('Dados salvos no banco SQL.');
+ const saved=await response.json().catch(()=>({}));if(Number.isSafeInteger(saved.revision))stateRevision=saved.revision;
+ pendingOperation=null;const sent=JSON.parse(latest);delete sent.operation;lastSaved=JSON.stringify(sent);storageStatus('Dados salvos no banco SQL.');
 }
 function commit(){clearTimeout(saveTimer);saveQueue=saveQueue.catch(()=>{}).then(persist);return saveQueue;}
 function save(){
@@ -38,7 +41,8 @@ function save(){
   catch{storageStatus('Salvamento local indisponível.');}
   return;
  }
- clearTimeout(saveTimer);saveTimer=setTimeout(()=>{commit().catch(error=>{storageStatus('Falha ao salvar no banco SQL.');notify(error.message);});},450);
+ if(stateConflict){storageStatus('Alterações não salvas: os dados mudaram em outro dispositivo. Recarregue a página.');return;}
+ clearTimeout(saveTimer);saveTimer=setTimeout(()=>{commit().catch(error=>{if(!stateConflict)storageStatus('Falha ao salvar no banco SQL.');notify(error.message);});},450);
 }
 async function loadState(){
  try{
@@ -46,7 +50,7 @@ async function loadState(){
   if(response.status===401){showLogin('Sua sessão expirou. Entre novamente.');return;}
   if(response.status===503){const detail=await response.json().catch(()=>({}));presentationMode=detail.mode==='presentation';}
   if(!response.ok)throw new Error('Banco não configurado');
-  const saved=await response.json();config={...S.defaults(),...saved.config};employees=saved.employees||[];
+  const saved=await response.json();config={...S.defaults(),...saved.config};employees=saved.employees||[];stateRevision=Number.isSafeInteger(saved.revision)?saved.revision:0;stateConflict=false;
   const upgraded=upgradeLegacyFpIds();
   if(saved.generated&&employees.length&&catalog().length)result=buildResult();
   storageMode='sql';lastSaved=upgraded?'':JSON.stringify(payload());storageStatus('Dados salvos no banco SQL.');

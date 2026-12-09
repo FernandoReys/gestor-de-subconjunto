@@ -5,6 +5,7 @@ const { authorize } = require('./auth-core');
 const sectors = new Set(['Sala de máquinas', 'Linha de bolsa', 'Linha de Bolsas', 'Subconjunto', 'Embalagem final', 'Outros']);
 const stations = new Set(['20', '30', '40', '50', '60', '70']);
 const roles = new Set(['Operador', 'Assistente']);
+const conflict = { error: 'Os dados foram alterados em outro dispositivo ou aba. Recarregue a página antes de continuar; a última alteração feita aqui não foi salva.', code: 'conflict' };
 const configured = () => Boolean(process.env.DATABASE_URL);
 const connect = () => neon(process.env.DATABASE_URL);
 const dataOf = row => ({
@@ -26,7 +27,7 @@ module.exports = async function handler(req, res) {
     const sql = connect();
     if (req.method === 'GET') {
       const [settings, rows, restrictions, fpRows, fpPositions, scheduleRows] = await Promise.all([
-        sql`SELECT config, generated FROM app_settings WHERE id = 1`,
+        sql`SELECT config, generated, revision FROM app_settings WHERE id = 1`,
         sql`SELECT * FROM employees ORDER BY name`,
         sql`SELECT employee_id, station_id, reason, expires_on FROM employee_restrictions ORDER BY created_at`,
         sql`SELECT * FROM fps ORDER BY created_at DESC`,
@@ -36,12 +37,13 @@ module.exports = async function handler(req, res) {
       const config=settings[0]?.config||{};
       if(fpRows.length)config.fps=fpRows.map(f=>({id:f.id,fp:f.code,name:f.name,market:f.market,variation:f.variation,product:f.product,revision:f.revision,notes:f.notes,status:f.status,stations:fpPositions.filter(s=>s.fp_id===f.id).map(s=>({id:s.station_id,name:s.process,requiredCount:s.required_count,notes:s.notes}))}));
       if(scheduleRows.length)config.history=scheduleRows.map(x=>({id:x.id,date:String(x.work_date).slice(0,10),shift:x.shift_name,fpId:x.fp_id,fp:x.fp_code,product:x.product,status:x.status,notes:x.notes,snapshot:x.snapshot,organizers:x.snapshot.organizers?.map(p=>p.name)||[],positions:x.snapshot.positions?.length||0,names:x.snapshot.employees?.map(p=>p.name).join(' ')||'',createdAt:x.created_at,updatedAt:x.updated_at}));
-      return res.status(200).json({ config, generated: !!settings[0]?.generated, employees: rows.map(row=>({...dataOf(row),restrictions:restrictions.filter(x=>x.employee_id===row.id).map(x=>({stationId:x.station_id,reason:x.reason,expiresOn:x.expires_on?.toISOString?.().slice(0,10)||x.expires_on||''}))})) });
+      return res.status(200).json({ config, generated: !!settings[0]?.generated, revision: Number(settings[0]?.revision || 0), employees: rows.map(row=>({...dataOf(row),restrictions:restrictions.filter(x=>x.employee_id===row.id).map(x=>({stationId:x.station_id,reason:x.reason,expiresOn:x.expires_on?.toISOString?.().slice(0,10)||x.expires_on||''}))})) });
     }
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
     if (!body || !Array.isArray(body.employees) || body.employees.length > 100 || !body.config || typeof body.config !== 'object') {
       return res.status(400).json({ error: 'Dados inválidos.' });
     }
+    if (!Number.isSafeInteger(body.baseRevision) || body.baseRevision < 0) return res.status(409).json(conflict);
     const names = new Set();
     const registrations = new Set();
     const config = body.config;
@@ -108,6 +110,8 @@ module.exports = async function handler(req, res) {
     }
     const positionInput=JSON.stringify(schedulePositions),assignmentInput=JSON.stringify(assignments),organizerInput=JSON.stringify(organizers);
     const queries=[
+      // Deve ser a primeira consulta: trava app_settings e rejeita gravações feitas a partir de dados desatualizados.
+      sql`SELECT gestor_claim_revision(${body.baseRevision}) AS revision`,
       sql`INSERT INTO sectors(id,name) SELECT id::uuid,name FROM jsonb_to_recordset(${sectorRows}::jsonb) AS x(id text,name text) ON CONFLICT(name) DO NOTHING`,
       sql`INSERT INTO app_settings (id, config, generated) VALUES (1, ${JSON.stringify(body.config)}::jsonb, ${!!body.generated}) ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config, generated = EXCLUDED.generated, updated_at = now()`,
       sql`DELETE FROM employee_restrictions`,
@@ -165,9 +169,10 @@ module.exports = async function handler(req, res) {
       FROM jsonb_to_recordset(${organizerInput}::jsonb) AS x(schedule_id text,employee_id text,employee_name text)
       LEFT JOIN employees e ON e.id=x.employee_id::uuid
       ON CONFLICT(schedule_id,employee_name) DO NOTHING`);
-    await sql.transaction(queries);
-    return res.status(200).json({ saved: true });
+    const results = await sql.transaction(queries);
+    return res.status(200).json({ saved: true, revision: Number(results[0]?.[0]?.revision) });
   } catch (error) {
+    if (error?.code === 'GS409') return res.status(409).json(conflict);
     console.error('Database request failed:', error);
     return res.status(500).json({ error: 'Não foi possível acessar o banco SQL. Nenhum dado foi confirmado.' });
   }

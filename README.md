@@ -50,6 +50,8 @@ Sem `DATABASE_URL`, o aplicativo salva somente um rascunho local. **Não confirm
 
 1. Antes de qualquer alteração no Neon/PostgreSQL, crie um backup consistente ou um branch do banco e registre o horário e a origem. Confira contagens de `employees` e `app_settings`.
 2. No banco existente, aplique `db/migrations/001_employee_role.sql` se ainda não foi aplicada; depois execute `db/migrations/002_pilot_foundation.sql` em transação. A segunda migração cria tabelas relacionais e preserva os dados anteriores. Faça uma revisão das FPs legadas com identificadores não UUID antes de habilitar o novo código.
+
+Em seguida aplique `db/migrations/003_state_revision.sql` em transação, **antes** de publicar a versão que a utiliza. Ela adiciona `app_settings.revision` e a função `gestor_claim_revision`, que impede que um dispositivo com dados desatualizados sobrescreva o que outro salvou: a API responde 409 e a tela pede para recarregar. A migração é idempotente e não altera dados existentes. Depois da publicação, abas abertas na versão anterior recebem 409 no próximo salvamento e precisam ser recarregadas.
 3. Verifique índices e chaves estrangeiras, execute leituras e escrita reversível em um banco de prévia, e só então publique a aplicação.
 4. Para restaurar, interrompa gravações, restaure o backup/branch anterior e volte ao deploy compatível com aquele esquema. Não reverta apenas o código enquanto o banco recebe gravações de uma versão nova.
 5. Mantenha `DATABASE_URL` apenas no servidor, configurada como segredo da Vercel. Nunca copie a string de conexão para o frontend, logs ou repositório.
