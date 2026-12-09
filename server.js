@@ -9,15 +9,16 @@ const port = Number(process.env.PORT || 3000);
 const server = http.createServer(async (req, res) => {
   let requested;
   try { requested = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); } catch { res.writeHead(400); return res.end(); }
-  if (requested === '/api/auth.js' || requested === '/api/state.js') {
+  const api = { '/api/auth.js': './api/auth', '/api/state.js': './api/state', '/api/users.js': './api/users', '/api/audit.js': './api/audit' }[requested];
+  if (api) {
     res.status = code => { res.statusCode=code; return res; };
     res.json = value => { res.setHeader('Content-Type','application/json; charset=utf-8');res.end(JSON.stringify(value));return res; };
     try {
-      if (req.method === 'POST' || req.method === 'PUT') {
+      if (['POST', 'PUT', 'PATCH'].includes(req.method)) {
         let body='';for await(const chunk of req){body+=chunk;if(body.length>2_000_000){res.status(413).json({error:'Dados muito grandes.'});return;}}
         req.body=body;
       }
-      await require(requested === '/api/auth.js' ? './api/auth' : './api/state')(req,res);
+      await require(api)(req,res);
     } catch { if(!res.headersSent)res.status(400).json({error:'Requisição inválida.'}); }
     return;
   }

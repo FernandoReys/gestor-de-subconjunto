@@ -1,13 +1,13 @@
 'use strict';
-const { neon } = require('@neondatabase/serverless');
-const { authorize } = require('./auth-core');
+const crypto = require('node:crypto');
+const { authorize, EDITORS } = require('./auth-core');
+const db = require('../lib/db');
+const { auditQuery, diffState, describeChanges } = require('../lib/audit');
 
 const sectors = new Set(['Sala de máquinas', 'Linha de bolsa', 'Linha de Bolsas', 'Subconjunto', 'Embalagem final', 'Outros']);
 const stations = new Set(['20', '30', '40', '50', '60', '70']);
 const roles = new Set(['Operador', 'Assistente']);
 const conflict = { error: 'Os dados foram alterados em outro dispositivo ou aba. Recarregue a página antes de continuar; a última alteração feita aqui não foi salva.', code: 'conflict' };
-const configured = () => Boolean(process.env.DATABASE_URL);
-const connect = () => neon(process.env.DATABASE_URL);
 const dataOf = row => ({
   id: row.id, name: row.name, sector: row.sector, role: row.role || 'Operador', active: true,
   present: row.present, noGlue: row.no_glue, allowed: row.allowed,
@@ -16,28 +16,36 @@ const dataOf = row => ({
   registration: row.registration || '', notes: row.notes || ''
 });
 
+// JSON com chaves ordenadas: o jsonb do PostgreSQL não preserva a ordem das chaves.
+const stableJson = value => JSON.stringify(value, (_key, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v));
+
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (!['GET', 'PUT'].includes(req.method)) return res.status(405).json({ error: 'Método inválido.' });
-  if (!authorize(req, res)) return;
-  if (process.env.PILOT_PRESENTATION_MODE === '1') return res.status(503).json({ error: 'Modo de apresentação: dados salvos apenas neste navegador.', mode: 'presentation' });
-  if (!configured()) return res.status(503).json({ error: 'Banco SQL ainda não configurado.' });
+  let user;
+  try { user = await authorize(req, res, req.method === 'GET' ? undefined : EDITORS); }
+  catch (error) { console.error('Authorization failed:', error); return res.status(500).json({ error: 'Não foi possível verificar o acesso.' }); }
+  if (!user) return;
+  if (db.presentationMode()) return res.status(503).json({ error: 'Modo de apresentação: dados salvos apenas neste navegador.', mode: 'presentation' });
+  if (!db.databaseConfigured()) return res.status(503).json({ error: 'Banco SQL ainda não configurado.' });
   try {
-    const sql = connect();
+    const sql = db.getSql();
     if (req.method === 'GET') {
       const [settings, rows, restrictions, fpRows, fpPositions, scheduleRows] = await Promise.all([
         sql`SELECT config, generated, revision FROM app_settings WHERE id = 1`,
         sql`SELECT * FROM employees ORDER BY name`,
-        sql`SELECT employee_id, station_id, reason, expires_on FROM employee_restrictions ORDER BY created_at`,
+        sql`SELECT employee_id, station_id, reason, expires_on::text AS expires_on FROM employee_restrictions ORDER BY created_at`,
         sql`SELECT * FROM fps ORDER BY created_at DESC`,
         sql`SELECT * FROM fp_stations ORDER BY position`,
-        sql`SELECT * FROM schedules ORDER BY work_date DESC, created_at DESC LIMIT 100`
+        sql`SELECT s.*, s.work_date::text AS work_date_text, cu.display_name AS created_by_name, uu.display_name AS updated_by_name
+          FROM schedules s LEFT JOIN users cu ON cu.id = s.created_by LEFT JOIN users uu ON uu.id = s.updated_by
+          ORDER BY s.work_date DESC, s.created_at DESC LIMIT 100`
       ]);
       const config=settings[0]?.config||{};
       if(fpRows.length)config.fps=fpRows.map(f=>({id:f.id,fp:f.code,name:f.name,market:f.market,variation:f.variation,product:f.product,revision:f.revision,notes:f.notes,status:f.status,stations:fpPositions.filter(s=>s.fp_id===f.id).map(s=>({id:s.station_id,name:s.process,requiredCount:s.required_count,notes:s.notes}))}));
-      if(scheduleRows.length)config.history=scheduleRows.map(x=>({id:x.id,date:String(x.work_date).slice(0,10),shift:x.shift_name,fpId:x.fp_id,fp:x.fp_code,product:x.product,status:x.status,notes:x.notes,snapshot:x.snapshot,organizers:x.snapshot.organizers?.map(p=>p.name)||[],positions:x.snapshot.positions?.length||0,names:x.snapshot.employees?.map(p=>p.name).join(' ')||'',createdAt:x.created_at,updatedAt:x.updated_at}));
-      return res.status(200).json({ config, generated: !!settings[0]?.generated, revision: Number(settings[0]?.revision || 0), employees: rows.map(row=>({...dataOf(row),restrictions:restrictions.filter(x=>x.employee_id===row.id).map(x=>({stationId:x.station_id,reason:x.reason,expiresOn:x.expires_on?.toISOString?.().slice(0,10)||x.expires_on||''}))})) });
+      if(scheduleRows.length)config.history=scheduleRows.map(x=>({id:x.id,date:x.work_date_text,createdBy:x.created_by_name||'',updatedBy:x.updated_by_name||'',shift:x.shift_name,fpId:x.fp_id,fp:x.fp_code,product:x.product,status:x.status,notes:x.notes,snapshot:x.snapshot,organizers:x.snapshot.organizers?.map(p=>p.name)||[],positions:x.snapshot.positions?.length||0,names:x.snapshot.employees?.map(p=>p.name).join(' ')||'',createdAt:x.created_at,updatedAt:x.updated_at}));
+      return res.status(200).json({ config, generated: !!settings[0]?.generated, revision: Number(settings[0]?.revision || 0), employees: rows.map(row=>({...dataOf(row),restrictions:restrictions.filter(x=>x.employee_id===row.id).map(x=>({stationId:x.station_id,reason:x.reason,expiresOn:x.expires_on||''}))})) });
     }
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
     if (!body || !Array.isArray(body.employees) || body.employees.length > 100 || !body.config || typeof body.config !== 'object') {
@@ -84,8 +92,8 @@ module.exports = async function handler(req, res) {
       initial_station: p.initial || '', support_preckoff: !!p.supportPreckoff,
       support_needle: !!p.supportNeedle
     })));
-    const restrictions=JSON.stringify(body.employees.flatMap(p=>(p.restrictions||[]).map(r=>({id:require('node:crypto').randomUUID(),employee_id:p.id,station_id:r.stationId,reason:r.reason,expires_on:r.expiresOn||null}))));
-    const sectorRows=JSON.stringify(configuredSectors.map(name=>({id:require('node:crypto').randomUUID(),name})));
+    const restrictions=JSON.stringify(body.employees.flatMap(p=>(p.restrictions||[]).map(r=>({id:crypto.randomUUID(),employee_id:p.id,station_id:r.stationId,reason:r.reason,expires_on:r.expiresOn||null}))));
+    const sectorRows=JSON.stringify(configuredSectors.map(name=>({id:crypto.randomUUID(),name})));
     const skills=JSON.stringify(body.employees.flatMap(p=>p.allowed.map(station_id=>({employee_id:p.id,station_id}))));
     const fpInput=JSON.stringify((fps||[]).map(p=>({id:p.id,code:p.fp,name:p.name,market:p.market,variation:p.variation,product:p.product||p.name,revision:p.revision,notes:p.notes||'',status:p.status||'Ativa'})));
     const fpSlots=JSON.stringify((fps||[]).flatMap(p=>(p.stations||[{id:'20',name:'BSD',requiredCount:1},{id:'30',name:'Clampe',requiredCount:1},{id:'40',name:'Preckoff',requiredCount:1},{id:'50',name:'Y',requiredCount:1},{id:'60',name:'Agulha',requiredCount:1},{id:'70',name:'Contagem',requiredCount:1}]).map((s,i)=>({fp_id:p.id,station_id:s.id,process:s.name,required_count:s.requiredCount,notes:s.notes||'',position:i}))));
@@ -96,19 +104,47 @@ module.exports = async function handler(req, res) {
     for(const h of config.history||[]){
       const stationIds=new Map();
       for(const p of [...h.snapshot.positions,...(h.snapshot.extraPosts||[])]){
-        const stationId=require('node:crypto').randomUUID();stationIds.set(p.key,stationId);
+        const stationId=crypto.randomUUID();stationIds.set(p.key,stationId);
         schedulePositions.push({id:stationId,schedule_id:h.id,station_id:p.key,process:p.name,required_count:1,notes:''});
       }
       for(const r of h.snapshot.rows.filter(r=>r.kind==='work')){
         for(const [index,p] of h.snapshot.positions.entries()){
           const person=h.snapshot.employees.find(x=>x.id===r.assign[index]);
-          if(person)assignments.push({id:require('node:crypto').randomUUID(),schedule_id:h.id,station_key:p.key,employee_id:person.id,employee_name:person.name,start_time:clock(r.start),end_time:clock(r.end),fixed:!!h.snapshot.config?.locks?.[p.key]});
+          if(person)assignments.push({id:crypto.randomUUID(),schedule_id:h.id,station_key:p.key,employee_id:person.id,employee_name:person.name,start_time:clock(r.start),end_time:clock(r.end),fixed:!!h.snapshot.config?.locks?.[p.key]});
         }
-        for(const p of h.snapshot.extraPosts||[]){const person=h.snapshot.employees.find(x=>x.id===p.employeeId);if(person)assignments.push({id:require('node:crypto').randomUUID(),schedule_id:h.id,station_key:p.key,employee_id:person.id,employee_name:person.name,start_time:clock(r.start),end_time:clock(r.end),fixed:true});}
+        for(const p of h.snapshot.extraPosts||[]){const person=h.snapshot.employees.find(x=>x.id===p.employeeId);if(person)assignments.push({id:crypto.randomUUID(),schedule_id:h.id,station_key:p.key,employee_id:person.id,employee_name:person.name,start_time:clock(r.start),end_time:clock(r.end),fixed:true});}
       }
       for(const p of h.snapshot.organizers||[])organizers.push({schedule_id:h.id,employee_id:p.id,employee_name:p.name});
     }
     const positionInput=JSON.stringify(schedulePositions),assignmentInput=JSON.stringify(assignments),organizerInput=JSON.stringify(organizers);
+
+    // Estado atual, para conferir permissões do Assistente e registrar o que mudou na auditoria.
+    const [storedSettings, storedEmployees, storedFps, storedSchedules] = await Promise.all([
+      sql`SELECT config, revision FROM app_settings WHERE id = 1`,
+      sql`SELECT id, name, sector, role, present, allowed, fixed, registration, notes FROM employees`,
+      sql`SELECT id, code AS fp, name, status, revision, variation, market FROM fps`,
+      sql`SELECT id, work_date::text AS date, shift_name AS shift, fp_code AS fp, status, notes FROM schedules`
+    ]);
+    // Verificação antecipada; a definitiva é gestor_claim_revision, dentro da transação.
+    if (Number(storedSettings[0]?.revision || 0) !== body.baseRevision) return res.status(409).json(conflict);
+    const storedConfig = storedSettings[0]?.config || {};
+    const settingsChanged = [];
+    if (storedConfig.sectors !== undefined && stableJson(storedConfig.sectors) !== stableJson(configuredSectors)) settingsChanged.push('setores');
+    if (storedConfig.shifts !== undefined && stableJson(storedConfig.shifts) !== stableJson(shifts)) settingsChanged.push('turnos');
+    if (user.role !== 'Administrador' && (settingsChanged.length || body.operation === 'clearSchedules')) {
+      return res.status(403).json({ error: 'Somente um Administrador pode alterar setores e turnos ou limpar escalas.' });
+    }
+    const sentScheduleIds = new Set((config.history || []).map(x => x.id));
+    const changes = diffState({
+      employees: storedEmployees.map(e => ({ ...e, registration: e.registration || '', notes: e.notes || '' })),
+      fps: storedFps,
+      schedules: body.operation === 'clearSchedules' ? storedSchedules : storedSchedules.filter(x => sentScheduleIds.has(x.id))
+    }, {
+      employees: body.employees.map(p => ({ id: p.id, name: p.name.trim(), sector: p.sector, role: p.role || 'Operador', present: !!p.present, allowed: p.allowed, fixed: p.fixed || '', registration: p.registration || '', notes: p.notes || '' })),
+      fps: (fps || []).map(p => ({ id: p.id, fp: p.fp, name: p.name, status: p.status || 'Ativa', revision: p.revision, variation: p.variation, market: p.market })),
+      schedules: (config.history || []).map(x => ({ id: x.id, date: x.date, shift: x.shift, fp: x.fp, status: x.status, notes: x.notes || '' }))
+    });
+    if (settingsChanged.length) changes.settings = { changed: settingsChanged };
     const queries=[
       // Deve ser a primeira consulta: trava app_settings e rejeita gravações feitas a partir de dados desatualizados.
       sql`SELECT gestor_claim_revision(${body.baseRevision}) AS revision`,
@@ -149,11 +185,12 @@ module.exports = async function handler(req, res) {
           SELECT fp_id::uuid,station_id,process,required_count,notes,position FROM jsonb_to_recordset(${fpSlots}::jsonb) AS x(fp_id text,station_id text,process text,required_count integer,notes text,position integer)`,
     ];
     if(body.operation==='clearSchedules')queries.push(sql`DELETE FROM schedules`);
-    queries.push(sql`INSERT INTO schedules(id,work_date,shift_id,shift_name,fp_id,fp_code,product,status,notes,snapshot,created_at,updated_at)
-      SELECT x.id::uuid,x.work_date::date,sh.id,x.shift_name,x.fp_id::uuid,x.fp_code,x.product,x.status,x.notes,x.snapshot,x.created_at::timestamptz,x.updated_at::timestamptz
+    queries.push(sql`INSERT INTO schedules(id,work_date,shift_id,shift_name,fp_id,fp_code,product,status,notes,snapshot,created_at,updated_at,created_by,updated_by)
+      SELECT x.id::uuid,x.work_date::date,sh.id,x.shift_name,x.fp_id::uuid,x.fp_code,x.product,x.status,x.notes,x.snapshot,x.created_at::timestamptz,x.updated_at::timestamptz,${user.id}::uuid,${user.id}::uuid
       FROM jsonb_to_recordset(${scheduleInput}::jsonb) AS x(id text,work_date text,shift_name text,fp_id text,fp_code text,product text,status text,notes text,snapshot jsonb,created_at text,updated_at text)
       LEFT JOIN shifts sh ON sh.name=x.shift_name
-      ON CONFLICT(id) DO UPDATE SET status=EXCLUDED.status,notes=EXCLUDED.notes,updated_at=EXCLUDED.updated_at`);
+      ON CONFLICT(id) DO UPDATE SET status=EXCLUDED.status,notes=EXCLUDED.notes,updated_at=EXCLUDED.updated_at,
+        updated_by=CASE WHEN schedules.status IS DISTINCT FROM EXCLUDED.status OR schedules.notes IS DISTINCT FROM EXCLUDED.notes THEN EXCLUDED.updated_by ELSE schedules.updated_by END`);
     queries.push(sql`INSERT INTO schedule_stations(id,schedule_id,station_id,process,required_count,notes)
       SELECT id::uuid,schedule_id::uuid,station_id,process,required_count,notes
       FROM jsonb_to_recordset(${positionInput}::jsonb) AS x(id text,schedule_id text,station_id text,process text,required_count integer,notes text)
@@ -169,6 +206,14 @@ module.exports = async function handler(req, res) {
       FROM jsonb_to_recordset(${organizerInput}::jsonb) AS x(schedule_id text,employee_id text,employee_name text)
       LEFT JOIN employees e ON e.id=x.employee_id::uuid
       ON CONFLICT(schedule_id,employee_name) DO NOTHING`);
+    if (Object.keys(changes).length || body.operation) {
+      const { settings: _settings, ...dataChanges } = changes;
+      const parts = [];
+      if (Object.keys(dataChanges).length) parts.push(describeChanges(dataChanges));
+      if (settingsChanged.length) parts.push(`Configurações: ${settingsChanged.join(' e ')} alterados`);
+      const summary = body.operation === 'clearSchedules' ? 'Limpou o histórico de escalas' : parts.join(' · ');
+      queries.push(auditQuery(sql, user, { action: body.operation === 'clearSchedules' ? 'schedules.clear' : 'state.save', entityType: 'state', entityId: 'app', summary, after: changes }));
+    }
     const results = await sql.transaction(queries);
     return res.status(200).json({ saved: true, revision: Number(results[0]?.[0]?.revision) });
   } catch (error) {
