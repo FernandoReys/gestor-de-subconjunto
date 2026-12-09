@@ -75,6 +75,11 @@ svg {
   padding: 32px 18px 18px;
   display: flex;
   flex-direction: column;
+  /* O fundo azul ocupa sempre a altura da tela; se o menu não couber, ele rola por dentro. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff33 transparent;
 }
 .brand {
   display: flex;
@@ -3461,4 +3466,27 @@ body.read-only .page-footer #storageStatus {
 }
 [hidden] {
   display: none !important;
+}
+
+/* Telas mais baixas: menu mais compacto para caber sem rolagem. */
+@media (min-width: 761px) and (max-height: 920px) {
+  .sidebar {
+    padding-top: 24px;
+  }
+  .workspace-label {
+    margin: 26px 12px 10px;
+  }
+  .nav-link {
+    padding: 10px 13px;
+  }
+  .nav-extras {
+    margin-top: 12px;
+    padding-top: 8px;
+  }
+  .sidebar-context {
+    padding: 14px 9px;
+  }
+  .sidebar-footer {
+    padding: 12px 10px 4px;
+  }
 }
