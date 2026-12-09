@@ -97,7 +97,7 @@
         }).map(({p,i})=>({i,score:1000000 + (current[j]===i?3000:0) + (p.fixed||locks[s.key]===p.id?10000:0) + (worked===0&&(config.manualAssignments?.[s.key]===p.id||p.initial===s.id)?1500:0) - total[i] - i*.01}));
       });
       // Track occupied positions instead of used people: at most 2^12 states.
-      const size=1<<positions.length,choices=[],byPerson=people.map((_,i)=>[]);
+      const size=1<<positions.length,choices=[],byPerson=people.map(()=>[]);
       candidates.forEach((list,j)=>list.forEach(c=>byPerson[c.i].push({j,score:c.score})));
       let scores=new Float64Array(size).fill(-Infinity);scores[0]=0;
       for(const options of byPerson){

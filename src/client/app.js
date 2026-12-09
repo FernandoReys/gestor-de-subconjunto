@@ -100,7 +100,7 @@ function reconcileAssignments(){
  for(const post of extras()){post.employeeIds=(post.employeeIds||[post.employeeId||'']).map(id=>{const p=live.get(id);return p&&(p.role||'Operador')==='Operador'&&!p.noGlue&&!p.fixed?id:'';});post.employeeId=post.employeeIds[0]||'';}
 }
 const nameOf=(id,source=employees)=>source.find(p=>p.id===id)?.name||'Pendente';
-function hintOf(p){return p.noGlue?'Sem cola · somente clampe':p.fixed?`Fixo · ${S.stations.find(s=>s.id===p.fixed)?.name}`:'Participa do rodízio';}
+
 function notify(message){$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(notify.timer);notify.timer=setTimeout(()=>$('#toast').classList.remove('show'),4500);}
 function heading(kicker,title,subtitle,action=''){return `<div class="page-heading"><div><p class="eyebrow">${esc(kicker)}</p><h1>${esc(title)}</h1><p class="subtitle">${esc(subtitle)}</p></div>${action}</div>`;}
 function alertBox(text,tone=''){return `<div class="alert ${tone}">${icon(tone==='success'?'check':tone==='info'?'file':'alert')}<div>${text}</div></div>`;}

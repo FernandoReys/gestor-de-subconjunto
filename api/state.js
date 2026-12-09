@@ -122,16 +122,27 @@ module.exports = async function handler(req, res) {
           SELECT employee_id::uuid,station_id FROM jsonb_to_recordset(${skills}::jsonb) AS x(employee_id text,station_id text)`,
       sql`INSERT INTO employee_restrictions(id,employee_id,station_id,reason,expires_on)
           SELECT id::uuid,employee_id::uuid,station_id,reason,expires_on::date FROM jsonb_to_recordset(${restrictions}::jsonb) AS x(id text,employee_id text,station_id text,reason text,expires_on text)`,
+      // Turnos removidos na interface: apaga os que nenhuma escala usa e desativa/renomeia os demais,
+      // liberando o nome para um novo turno sem violar shifts_name_key.
+      sql`DELETE FROM shifts WHERE id NOT IN (SELECT id::uuid FROM jsonb_to_recordset(${shiftInput}::jsonb) AS x(id text))
+          AND id NOT IN (SELECT shift_id FROM schedules WHERE shift_id IS NOT NULL)`,
+      sql`UPDATE shifts SET active=false,name=name||' (inativo '||left(id::text,8)||')',updated_at=now()
+          WHERE active AND id NOT IN (SELECT id::uuid FROM jsonb_to_recordset(${shiftInput}::jsonb) AS x(id text))`,
       sql`INSERT INTO shifts(id,name,start_time,end_time)
           SELECT id::uuid,name,start::time,"end"::time FROM jsonb_to_recordset(${shiftInput}::jsonb) AS x(id text,name text,start text,"end" text)
-          ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,start_time=EXCLUDED.start_time,end_time=EXCLUDED.end_time,updated_at=now()`,
+          ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,start_time=EXCLUDED.start_time,end_time=EXCLUDED.end_time,active=true,updated_at=now()`,
+      // FPs removidas saem antes da inserção, para que um código reutilizado não viole fps_code_key.
+      // Uma FP ainda referenciada por escalas antigas é arquivada e renomeada em vez de apagada.
+      sql`DELETE FROM fps WHERE id NOT IN (SELECT id::uuid FROM jsonb_to_recordset(${fpInput}::jsonb) AS x(id text))
+          AND id NOT IN (SELECT fp_id FROM schedules WHERE fp_id IS NOT NULL)`,
+      sql`UPDATE fps SET status='Arquivada',code=code||' (removida '||left(id::text,8)||')',updated_at=now()
+          WHERE id NOT IN (SELECT id::uuid FROM jsonb_to_recordset(${fpInput}::jsonb) AS x(id text))`,
       sql`INSERT INTO fps(id,code,name,market,variation,product,revision,notes,status)
           SELECT id::uuid,code,name,market,variation,product,revision,notes,status FROM jsonb_to_recordset(${fpInput}::jsonb) AS x(id text,code text,name text,market text,variation text,product text,revision text,notes text,status text)
           ON CONFLICT(id) DO UPDATE SET code=EXCLUDED.code,name=EXCLUDED.name,market=EXCLUDED.market,variation=EXCLUDED.variation,product=EXCLUDED.product,revision=EXCLUDED.revision,notes=EXCLUDED.notes,status=EXCLUDED.status,updated_at=now()`,
       sql`DELETE FROM fp_stations`,
       sql`INSERT INTO fp_stations(fp_id,station_id,process,required_count,notes,position)
           SELECT fp_id::uuid,station_id,process,required_count,notes,position FROM jsonb_to_recordset(${fpSlots}::jsonb) AS x(fp_id text,station_id text,process text,required_count integer,notes text,position integer)`,
-      sql`DELETE FROM fps WHERE id NOT IN (SELECT id::uuid FROM jsonb_to_recordset(${fpInput}::jsonb) AS x(id text))`
     ];
     if(body.operation==='clearSchedules')queries.push(sql`DELETE FROM schedules`);
     queries.push(sql`INSERT INTO schedules(id,work_date,shift_id,shift_name,fp_id,fp_code,product,status,notes,snapshot,created_at,updated_at)

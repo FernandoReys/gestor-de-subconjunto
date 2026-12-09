@@ -34,6 +34,7 @@ Node.js 22 ou superior:
 
 ```sh
 npm ci
+npm run lint
 npm test
 npm run build
 npm start
