@@ -8,11 +8,11 @@ module.exports = [
   {
     rules: {
       'no-empty': ['error', { allowEmptyCatch: true }],
-      'no-unused-vars': ['error', { argsIgnorePattern: '^_', caughtErrors: 'none' }]
+      'no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrors: 'none' }]
     }
   },
   {
-    files: ['api/**/*.js', 'scripts/**/*.js', 'tests/**/*.js', 'server.js', 'eslint.config.js'],
+    files: ['api/**/*.js', 'lib/**/*.js', 'scripts/**/*.js', 'tests/**/*.js', 'server.js', 'eslint.config.js'],
     languageOptions: { ecmaVersion: 2023, sourceType: 'commonjs', globals: globals.node }
   },
   {

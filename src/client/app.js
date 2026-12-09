@@ -1,5 +1,7 @@
 /* Private planning prototype. Technical product specifications still require approval. */
 'use strict';
+/* exported currentUser */
+/* global readOnly, pageAllowed, applyPermissions, usersPage, auditPage, accountPage */
 const S=window.GestorSchedule;
 const $=q=>document.querySelector(q);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -9,11 +11,11 @@ const badge=(text,tone='')=>`<span class="badge ${tone}">${esc(text)}</span>`;
 const avatar=name=>`<span class="avatar">${esc(name.slice(0,2).toUpperCase())}</span>`;
 const linkButton=(href,text,primary=false,ico='arrow')=>`<a href="#${href}" class="button ${primary?'primary':''}">${esc(text)}${icon(ico)}</a>`;
 const defaultProducts=[];
-const pages=[['overview','Visão geral','grid'],['schedule','Montar escala','calendar'],['employees','Funcionários','users'],['fp','FPs','file'],['history','Histórico','clock'],['settings','Configurações','shield']];
+const pages=[['overview','Visão geral','grid'],['schedule','Montar escala','calendar'],['employees','Funcionários','users'],['fp','FPs','file'],['history','Histórico','clock'],['settings','Configurações','shield'],['users','Usuários','check'],['audit','Auditoria','book'],['account','Minha conta','pin']];
 const initialSectors=['Sala de máquinas','Linha de Bolsas','Subconjunto','Embalagem final','Outros'];
 const sectors=()=>Array.isArray(config.sectors)?config.sectors:initialSectors;
 let config=S.defaults(), employees=[], result=null, viewIndex=0, theme='light', query='',fpFocus='',storageMode='loading',lastSaved='',saveTimer=null,saveQueue=Promise.resolve(),pendingOperation=null,presentationMode=false,stateRevision=null,stateConflict=false;
-let authenticated=false;
+let authenticated=false,currentUser=null;
 const STORAGE='gestor-subconjunto-v4';
 try{localStorage.removeItem('gestor-subconjunto-v2');theme=localStorage.getItem('gestor-theme')==='dark'?'dark':'light';}catch{}
 const payload=()=>({config,employees,generated:!!result,...(pendingOperation?{operation:pendingOperation}:{})});
@@ -41,6 +43,7 @@ function save(){
   catch{storageStatus('Salvamento local indisponível.');}
   return;
  }
+ if(readOnly()){storageStatus('Somente leitura · seu perfil consulta os dados sem alterá-los.');return;}
  if(stateConflict){storageStatus('Alterações não salvas: os dados mudaram em outro dispositivo. Recarregue a página.');return;}
  clearTimeout(saveTimer);saveTimer=setTimeout(()=>{commit().catch(error=>{if(!stateConflict)storageStatus('Falha ao salvar no banco SQL.');notify(error.message);});},450);
 }
@@ -63,12 +66,12 @@ async function loadState(){
  render();
 }
 function showLogin(message=''){
- authenticated=false;clearTimeout(saveTimer);storageMode='loading';config=S.defaults();employees=[];result=null;lastSaved='';
+ authenticated=false;currentUser=null;clearTimeout(saveTimer);storageMode='loading';config=S.defaults();employees=[];result=null;lastSaved='';
  document.body.classList.add('auth-loading');$('#loginScreen').hidden=false;$('#loginError').textContent=message;
  $('#loginForm').elements.username.focus();
 }
 async function bootstrap(){
- try{const response=await fetch('/api/auth.js',{cache:'no-store'});if(response.ok){authenticated=true;document.body.classList.remove('auth-loading');$('#loginScreen').hidden=true;render();await loadState();return;}
+ try{const response=await fetch('/api/auth.js',{cache:'no-store'});if(response.ok){currentUser=await response.json();authenticated=true;document.body.classList.remove('auth-loading');$('#loginScreen').hidden=true;render();await loadState();return;}
   showLogin(response.status===503?'Acesso ainda não configurado no servidor.':'');
  }catch{showLogin('Não foi possível verificar o acesso. Tente novamente.');}
 }
@@ -199,7 +202,7 @@ function confirmChange(title,description,word,action){const d=$('#confirmDialog'
 function historyPage(){
  const entries=[...(config.history||[])].sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
  $('#app').innerHTML=heading('RASTREABILIDADE','Histórico de escalas','Consulte as escalas confirmadas e seus registros de planejamento.',linkButton('schedule','Montar escala',true,'plus'))+`<div class="card history-filters"><label class="field">Período<input type="month" id="historyMonth"></label><label class="field">FP<input id="historyFP" type="search" placeholder="Código"></label><label class="field">Produto<input id="historyProduct" type="search" placeholder="Produto"></label><label class="field">Turno<input id="historyShift" type="search" placeholder="Turno"></label><label class="field">Funcionário<input id="historyPerson" type="search" placeholder="Nome"></label><label class="field">Assistente<input id="historyAssistant" type="search" placeholder="Nome"></label></div><div id="historyList"></div>`;
- const draw=()=>{const month=$('#historyMonth').value,fp=$('#historyFP').value.toLocaleLowerCase('pt-BR'),productQuery=$('#historyProduct').value.toLocaleLowerCase('pt-BR'),assistantQuery=$('#historyAssistant').value.toLocaleLowerCase('pt-BR'),shift=$('#historyShift').value.toLocaleLowerCase('pt-BR'),person=$('#historyPerson').value.toLocaleLowerCase('pt-BR');const matches=entries.filter(x=>(!month||x.date.startsWith(month))&&(!fp||x.fp.toLocaleLowerCase('pt-BR').includes(fp))&&(!productQuery||x.product.toLocaleLowerCase('pt-BR').includes(productQuery))&&(!assistantQuery||x.organizers.join(' ').toLocaleLowerCase('pt-BR').includes(assistantQuery))&&(!shift||x.shift.toLocaleLowerCase('pt-BR').includes(shift))&&(!person||x.names.toLocaleLowerCase('pt-BR').includes(person)));$('#historyList').innerHTML=matches.length?matches.map(x=>`<article class="card history-item"><div><strong>${dateLabel(x.date)} · ${esc(x.shift)}</strong><p>${esc(x.fp)} · ${esc(x.product)}</p><small>${esc(x.organizers.join(', ')||'Sem assistente')} · ${esc(x.positions)} posições · ${esc(x.status)}</small></div><button class="button" data-history="${esc(x.id)}">Detalhes</button></article>`).join(''):`<div class="card empty-state">${entries.length?'Nenhuma escala corresponde aos filtros.':'Nenhuma escala confirmada. Monte e confirme a primeira escala.'}</div>`;};
+ const draw=()=>{const month=$('#historyMonth').value,fp=$('#historyFP').value.toLocaleLowerCase('pt-BR'),productQuery=$('#historyProduct').value.toLocaleLowerCase('pt-BR'),assistantQuery=$('#historyAssistant').value.toLocaleLowerCase('pt-BR'),shift=$('#historyShift').value.toLocaleLowerCase('pt-BR'),person=$('#historyPerson').value.toLocaleLowerCase('pt-BR');const matches=entries.filter(x=>(!month||x.date.startsWith(month))&&(!fp||x.fp.toLocaleLowerCase('pt-BR').includes(fp))&&(!productQuery||x.product.toLocaleLowerCase('pt-BR').includes(productQuery))&&(!assistantQuery||x.organizers.join(' ').toLocaleLowerCase('pt-BR').includes(assistantQuery))&&(!shift||x.shift.toLocaleLowerCase('pt-BR').includes(shift))&&(!person||x.names.toLocaleLowerCase('pt-BR').includes(person)));$('#historyList').innerHTML=matches.length?matches.map(x=>`<article class="card history-item"><div><strong>${dateLabel(x.date)} · ${esc(x.shift)}</strong><p>${esc(x.fp)} · ${esc(x.product)}</p><small>${esc(x.organizers.join(', ')||'Sem assistente')} · ${esc(x.positions)} posições · ${esc(x.status)}${x.createdBy?` · registrada por ${esc(x.createdBy)}`:''}</small></div><button class="button" data-history="${esc(x.id)}">Detalhes</button></article>`).join(''):`<div class="card empty-state">${entries.length?'Nenhuma escala corresponde aos filtros.':'Nenhuma escala confirmada. Monte e confirme a primeira escala.'}</div>`;};
  $('#app').querySelectorAll('.history-filters input').forEach(x=>x.addEventListener('input',draw));draw();
 }
 function historyDetails(id){const item=(config.history||[]).find(x=>x.id===id);if(!item)return;const d=$('#stationDialog'),snap=item.snapshot;d.innerHTML=`<div class="dialog-head"><h2 id="stationTitle">${esc(item.fp)} · ${dateLabel(item.date)}</h2><button class="icon-button" data-close="stationDialog" aria-label="Fechar">×</button></div><div class="dialog-body"><p><strong>Produto:</strong> ${esc(item.product)} · <strong>Turno:</strong> ${esc(item.shift)}</p><p><strong>Assistentes:</strong> ${esc(item.organizers.join(', ')||'Nenhum')}</p><p><strong>Status:</strong> ${esc(item.status)} · <strong>Criada:</strong> ${new Date(item.createdAt).toLocaleString('pt-BR')} · <strong>Alterada:</strong> ${new Date(item.updatedAt).toLocaleString('pt-BR')}</p><div class="table-scroll"><table class="schedule-table"><thead><tr><th>Horário</th>${[...snap.positions,...(snap.extraPosts||[])].map(s=>`<th>${esc(s.id)} · ${esc(s.name)}${s.slot>1?' · '+s.slot:''}</th>`).join('')}</tr></thead><tbody>${snap.rows.filter(r=>r.kind==='work').map(r=>`<tr><td>${S.clock(r.start)}–${S.clock(r.end)}</td>${[...r.assign,...(snap.extraPosts||[]).map(p=>p.employeeId)].map(id=>`<td>${esc(snap.employees.find(p=>p.id===id)?.name||'Pendente')}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="helper">${esc(item.notes||'Sem observações.')}</p></div><div class="dialog-foot"><button class="button" data-close="stationDialog">Fechar</button>${item.status==='Pronta'?`<button class="button primary" data-history-status="${esc(item.id)}:Finalizada">Finalizar</button><button class="button danger" data-history-status="${esc(item.id)}:Cancelada">Cancelar</button>`:''}<button class="button primary" data-action="history-print">Gerar PDF</button></div>`;d.showModal();
@@ -228,9 +231,9 @@ function toggleMenu(open){$('#sidebar').classList.toggle('open',open);$('#navBac
 function render(){
  if(!authenticated)return;
  const route=location.hash.slice(1)||'overview';document.body.dataset.theme=theme;
- const page=pages.find(p=>p[0]===route)||pages[0];$('#breadcrumb').textContent=page[1];
- $('#nav').innerHTML=pages.map(([id,label,ico])=>`<a class="nav-link ${id===page[0]?'active':''}" href="#${id}" ${id===page[0]?'aria-current="page"':''}>${icon(ico)}${label}</a>`).join('')+`<div class="nav-extras"><button class="nav-link" data-action="theme">${icon('moon')}Tema ${theme==='dark'?'claro':'escuro'}</button></div>`;
- ({overview,schedule,employees:employeePage,fp:fpPage,history:historyPage,settings:settingsPage}[page[0]])();toggleMenu(false);save();
+ const visible=pages.filter(p=>pageAllowed(p[0]));const page=visible.find(p=>p[0]===route)||visible[0];$('#breadcrumb').textContent=page[1];
+ $('#nav').innerHTML=visible.map(([id,label,ico])=>`<a class="nav-link ${id===page[0]?'active':''}" href="#${id}" ${id===page[0]?'aria-current="page"':''}>${icon(ico)}${label}</a>`).join('')+`<div class="nav-extras"><button class="nav-link" data-action="theme">${icon('moon')}Tema ${theme==='dark'?'claro':'escuro'}</button></div>`;
+ ({overview,schedule,employees:employeePage,fp:fpPage,history:historyPage,settings:settingsPage,users:usersPage,audit:auditPage,account:accountPage}[page[0]])();applyPermissions();toggleMenu(false);save();
 }
 document.addEventListener('click',e=>{
  const button=e.target.closest('button,a');if(!button)return;
@@ -252,7 +255,7 @@ document.addEventListener('click',e=>{
 });
 window.addEventListener('afterprint',()=>delete document.body.dataset.printMode);
 $('#menuButton').addEventListener('click',()=>toggleMenu(!$('#sidebar').classList.contains('open')));$('#navBackdrop').addEventListener('click',()=>toggleMenu(false));document.addEventListener('keydown',e=>{if(e.key==='Escape')toggleMenu(false);});
-$('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');button.disabled=true;$('#loginError').textContent='';try{const response=await fetch('/api/auth.js',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:form.elements.username.value.trim(),password:form.elements.password.value})});if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Não foi possível entrar.');}form.elements.password.value='';authenticated=true;document.body.classList.remove('auth-loading');$('#loginScreen').hidden=true;render();await loadState();}catch(error){$('#loginError').textContent=error.message;}finally{button.disabled=false;}});
+$('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');button.disabled=true;$('#loginError').textContent='';try{const response=await fetch('/api/auth.js',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:form.elements.username.value.trim(),password:form.elements.password.value})});if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Não foi possível entrar.');}currentUser=await response.json();form.elements.password.value='';authenticated=true;document.body.classList.remove('auth-loading');$('#loginScreen').hidden=true;render();await loadState();}catch(error){$('#loginError').textContent=error.message;}finally{button.disabled=false;}});
 $('#logoutButton').addEventListener('click',async()=>{try{await fetch('/api/auth.js',{method:'DELETE'});}finally{showLogin();}});
 window.addEventListener('hashchange',()=>{viewIndex=0;render();window.scrollTo(0,0);});
 setInterval(()=>{const clock=$('#pilotClock');if(clock){const now=new Date();clock.textContent=`${now.toLocaleDateString('pt-BR')} · ${now.toLocaleTimeString('pt-BR')}`;}},1000);
