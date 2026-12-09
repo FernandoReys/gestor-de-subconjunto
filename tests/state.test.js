@@ -19,7 +19,7 @@ function sql(strings, ...values) {
   if (query.text.startsWith('SELECT * FROM schedules')) return Promise.resolve([]);
   return query;
 }
-sql.transaction = async queries => { assert.equal(queries.length, 17); return []; };
+sql.transaction = async queries => { assert.equal(queries.length, 20); return []; };
 const originalLoad = Module._load;
 Module._load = function (id, ...rest) {
   if (id === '@neondatabase/serverless') return { neon: () => sql };
