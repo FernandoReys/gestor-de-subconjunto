@@ -19,7 +19,8 @@ function sql(strings, ...values) {
   if (query.text.startsWith('SELECT * FROM schedules')) return Promise.resolve([]);
   return query;
 }
-sql.transaction = async queries => { assert.equal(queries.length, 20); return []; };
+let transactionResult = async queries => { assert.equal(queries.length, 21); assert.match(queries[0].text, /gestor_claim_revision/); return [[{ revision: '8' }]]; };
+sql.transaction = queries => transactionResult(queries);
 const originalLoad = Module._load;
 Module._load = function (id, ...rest) {
   if (id === '@neondatabase/serverless') return { neon: () => sql };
@@ -28,7 +29,8 @@ Module._load = function (id, ...rest) {
 const handler = require('../api/state');
 Module._load = originalLoad;
 
-async function request(method, body) {
+async function request(method, body, { withRevision = true } = {}) {
+  if (withRevision && body && typeof body === 'object' && !('baseRevision' in body)) body = { ...body, baseRevision: 7 };
   const response = { statusCode: 200, headers: {}, setHeader(key, value) { this.headers[key] = value; }, status(code) { this.statusCode = code; return this; }, json(data) { this.data = data; return this; } };
   await handler({ method, body, headers:{host:'localhost:3000',origin:'http://localhost:3000',cookie:auth.cookieOptions({headers:{}}).split(';')[0]} }, response);
   return response;
@@ -71,4 +73,21 @@ test('SQL API rejects duplicate extra assignments and invalid organizers', async
   const config={extraPosts:[{id:'80',name:'Apoio',employeeId:id},{id:'90',name:'Embalagem',employeeId:id}]};
   assert.equal((await request('PUT',{config,employees:[employee]})).statusCode,400);
   assert.equal((await request('PUT',{config:{organizerIds:[id]},employees:[employee]})).statusCode,400);
+});
+
+test('SQL API rejects writes without the base revision or from stale data', async () => {
+  process.env.DATABASE_URL = 'postgresql://example.invalid/test';
+  const missing = await request('PUT', { config: {}, employees: [] }, { withRevision: false });
+  assert.equal(missing.statusCode, 409);
+  assert.equal(missing.data.code, 'conflict');
+  const ok = await request('PUT', { config: {}, employees: [] });
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.data.revision, 8);
+  const previous = transactionResult;
+  transactionResult = async () => { throw Object.assign(new Error('stale'), { code: 'GS409' }); };
+  try {
+    const stale = await request('PUT', { config: {}, employees: [] });
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.data.code, 'conflict');
+  } finally { transactionResult = previous; }
 });
